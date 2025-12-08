@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import CharacterForm from '../components/CharacterForm';
-import CharacterCard from '../components/CharacterCard';
+import CharacterModal from '../components/CharacterModal';
+import CharacterSidebar from '../components/CharacterSidebar';
 import ChatPanel from '../components/ChatPanel';
-import { characterApi } from '../api/characters';
+import { characterApi, chatApi } from '../api/characters';
 
 const Dashboard = () => {
   const { user, token, logout } = useAuth();
@@ -18,20 +18,20 @@ const Dashboard = () => {
   const [editing, setEditing] = useState(null);
   const [conversation, setConversation] = useState([]);
   const [error, setError] = useState(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
   const selectedCharacter = useMemo(
     () => characters.find((c) => c._id === selectedId) || null,
     [characters, selectedId]
   );
 
+  // Load characters on mount
   useEffect(() => {
     const fetchCharacters = async () => {
       try {
         const { characters: data } = await characterApi.list(token);
         setCharacters(data);
-        if (data.length && !selectedId) {
-          setSelectedId(data[0]._id);
-        }
       } catch (err) {
         setError(err.message);
       } finally {
@@ -41,6 +41,29 @@ const Dashboard = () => {
 
     fetchCharacters();
   }, [token]);
+
+  // Load chat history when selecting a character
+  const loadChatHistory = useCallback(async (characterId) => {
+    if (!characterId) return;
+    
+    setLoadingHistory(true);
+    try {
+      const { messages } = await chatApi.getHistory(characterId, token);
+      setConversation(messages || []);
+    } catch (err) {
+      console.error('Failed to load chat history:', err);
+      setConversation([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [token]);
+
+  // Load history when character selection changes
+  useEffect(() => {
+    if (selectedId) {
+      loadChatHistory(selectedId);
+    }
+  }, [selectedId, loadChatHistory]);
 
   const handleLogout = () => {
     logout();
@@ -60,7 +83,9 @@ const Dashboard = () => {
         const { character } = await characterApi.create(payload, token);
         setCharacters((prev) => [character, ...prev]);
         setSelectedId(character._id);
+        setConversation([]);
       }
+      setModalOpen(false);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -69,7 +94,7 @@ const Dashboard = () => {
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('Delete this character?')) return;
+    if (!window.confirm('Delete this character? This will also delete all chat history.')) return;
     try {
       await characterApi.remove(id, token);
       setCharacters((prev) => prev.filter((c) => c._id !== id));
@@ -77,114 +102,149 @@ const Dashboard = () => {
         setSelectedId(null);
         setConversation([]);
       }
-      if (editing?._id === id) setEditing(null);
+      if (editing?._id === id) {
+        setEditing(null);
+        setModalOpen(false);
+      }
     } catch (err) {
       setError(err.message);
     }
   };
 
   const handleSelect = (id) => {
-    setSelectedId(id);
-    setConversation([]);
+    if (id !== selectedId) {
+      setSelectedId(id);
+      setEditing(null);
+    }
+  };
+
+  const handleEdit = (character) => {
+    setEditing(character);
+    setModalOpen(true);
+  };
+
+  const handleCreateNew = () => {
+    setEditing(null);
+    setModalOpen(true);
+  };
+
+  const handleCloseModal = () => {
+    setModalOpen(false);
     setEditing(null);
   };
 
-  const toHistory = (entries) =>
-    entries.map((entry) => ({
-      role: entry.role === 'user' ? 'user' : 'dm',
-      message: entry.narration ? `${entry.narration}\n${entry.text}` : entry.text
-    }));
+  const handleClearHistory = async () => {
+    if (!selectedId) return;
+    if (!window.confirm('Clear all chat history for this character?')) return;
+    
+    try {
+      await chatApi.clearHistory(selectedId, token);
+      setConversation([]);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
 
   const sendToDungeonMaster = async (message) => {
     if (!selectedCharacter) return;
+    
+    // Add user message immediately for better UX
+    setConversation((prev) => [
+      ...prev,
+      { role: 'user', text: message }
+    ]);
+    
     setAiLoading(true);
     setError(null);
     try {
-      const { ai } = await characterApi.chat(
+      const { dmMessage } = await chatApi.sendMessage(
         selectedCharacter._id,
-        { message, history: toHistory(conversation) },
+        message,
         token
       );
       setConversation((prev) => [
         ...prev,
-        { role: 'user', text: message },
-        { role: 'dm', text: ai.reply, narration: ai.narration, options: ai.options || [] }
+        { 
+          role: 'dm', 
+          text: dmMessage.text, 
+          narration: dmMessage.narration, 
+          options: dmMessage.options || [] 
+        }
       ]);
     } catch (err) {
       setError(err.message);
+      // Remove the user message if there was an error
+      setConversation((prev) => prev.slice(0, -1));
     } finally {
       setAiLoading(false);
     }
   };
 
   return (
-    <div className="page-shell">
-      <div className="crest" aria-hidden />
-      <div className="panel">
-        <header className="panel-header">
-          <div>
-            <p className="eyebrow">Mythic Ledger</p>
-            <h1>Welcome, {user?.name}</h1>
-            <p className="subtitle">Forge characters and let the Dungeon Master weave the tale.</p>
-          </div>
-          <button className="alt-link" onClick={handleLogout}>
+    <div className="dashboard-layout">
+      {/* Header */}
+      <header className="dashboard-header">
+        <div className="header-brand">
+          <h1>Mythic Ledger</h1>
+        </div>
+        <div className="header-user">
+          <span className="user-greeting">Welcome, {user?.name}</span>
+          <button className="ghost btn-small" onClick={handleLogout}>
             Logout
           </button>
-        </header>
+        </div>
+      </header>
 
-        {error && <div className="banner error">{error}</div>}
+      {/* Error Banner */}
+      {error && (
+        <div className="error-banner">
+          <span>{error}</span>
+          <button onClick={() => setError(null)}>✕</button>
+        </div>
+      )}
 
-        <section className="grid two">
-          <div>
-            <div className="section-head">
-              <h2>{editing ? 'Edit character' : 'New character'}</h2>
-              {editing && (
-                <button className="ghost" onClick={() => setEditing(null)}>
-                  Cancel edit
-                </button>
-              )}
+      {/* Main Content */}
+      <div className="dashboard-content">
+        {/* Character Sidebar */}
+        <CharacterSidebar
+          characters={characters}
+          selectedId={selectedId}
+          onSelect={handleSelect}
+          onEdit={handleEdit}
+          onDelete={handleDelete}
+          onCreateNew={handleCreateNew}
+          loading={loading}
+        />
+
+        {/* Chat Area */}
+        <main className="dashboard-main">
+          {loadingHistory ? (
+            <div className="chat-container">
+              <div className="chat-empty-state">
+                <p className="muted">Loading chat history...</p>
+              </div>
             </div>
-            <CharacterForm
-              initialData={editing || undefined}
-              onSubmit={handleCreateOrUpdate}
-              submitting={submitting}
-              submitLabel={editing ? 'Save changes' : 'Create character'}
+          ) : (
+            <ChatPanel
+              character={selectedCharacter}
+              conversation={conversation}
+              onSend={sendToDungeonMaster}
+              aiLoading={aiLoading}
+              onOptionSelect={sendToDungeonMaster}
+              onClearHistory={handleClearHistory}
             />
-          </div>
-
-          <div className="stack">
-            <div className="section-head">
-              <h2>Your roster</h2>
-              {loading && <p className="muted">Loading...</p>}
-            </div>
-            <div className="list">
-              {characters.length === 0 && !loading && (
-                <p className="muted">No characters yet. Forge one to begin.</p>
-              )}
-              {characters.map((c) => (
-                <CharacterCard
-                  key={c._id}
-                  character={c}
-                  onSelect={handleSelect}
-                  onEdit={setEditing}
-                  onDelete={handleDelete}
-                  selected={selectedId === c._id}
-                />
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section>
-          <ChatPanel
-            character={selectedCharacter}
-            conversation={conversation}
-            onSend={sendToDungeonMaster}
-            aiLoading={aiLoading}
-            onOptionSelect={sendToDungeonMaster}
-          />
-        </section>
+          )}
+        </main>
       </div>
+
+      {/* Character Modal */}
+      <CharacterModal
+        isOpen={modalOpen}
+        onClose={handleCloseModal}
+        onSubmit={handleCreateOrUpdate}
+        submitting={submitting}
+        initialData={editing}
+      />
     </div>
   );
 };

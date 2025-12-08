@@ -1,4 +1,5 @@
 const Character = require('../models/Character');
+const Chat = require('../models/Chat');
 const { generateStoryTurn } = require('../services/geminiService');
 
 const validatePayload = (payload) => {
@@ -28,9 +29,9 @@ const createCharacter = async (req, res, next) => {
   }
 };
 
-const listCharacters = async (_req, res, next) => {
+const listCharacters = async (req, res, next) => {
   try {
-    const characters = await Character.find().sort({ createdAt: -1 });
+    const characters = await Character.find({ owner: req.user.id }).sort({ createdAt: -1 });
     res.json({ characters });
   } catch (err) {
     next(err);
@@ -42,6 +43,9 @@ const getCharacter = async (req, res, next) => {
     const character = await Character.findById(req.params.id);
     if (!character) {
       return res.status(404).json({ message: 'Character not found' });
+    }
+    if (!character.owner.equals(req.user.id)) {
+      return res.status(403).json({ message: 'Forbidden' });
     }
     res.json({ character });
   } catch (err) {
@@ -86,6 +90,10 @@ const deleteCharacter = async (req, res, next) => {
       return res.status(404).json({ message: 'Character not found' });
     }
     ensureOwner(character, req.user.id);
+    
+    // Delete associated chat history
+    await Chat.deleteMany({ character: character._id });
+    
     await character.deleteOne();
     res.status(204).send();
   } catch (err) {

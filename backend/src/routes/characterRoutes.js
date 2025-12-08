@@ -11,8 +11,8 @@ const {
 
 const router = express.Router();
 
-router.get('/', listCharacters);
-router.get('/:id', getCharacter);
+router.get('/', auth, listCharacters);
+router.get('/:id', auth, getCharacter);
 router.post('/', auth, createCharacter);
 router.post('/:id/chat', auth, chatWithDungeonMaster);
 router.put('/:id', auth, updateCharacter);
